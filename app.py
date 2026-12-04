@@ -57,7 +57,6 @@ def load_and_clean_data(file_path: str) -> pd.DataFrame:
         .astype(str)
         .str.strip()
         .str.replace("\u20b9", "", regex=False)
-        .str.replace("₹", "", regex=False)
         .str.replace(",", "", regex=False)
     )
     df["discounted_price"] = (
@@ -70,7 +69,6 @@ def load_and_clean_data(file_path: str) -> pd.DataFrame:
         .astype(str)
         .str.strip()
         .str.replace("\u20b9", "", regex=False)
-        .str.replace("₹", "", regex=False)
         .str.replace(",", "", regex=False)
     )
     df["actual_price"] = pd.to_numeric(df["actual_price"], errors="coerce")
@@ -149,4 +147,89 @@ except (FileNotFoundError, ValueError) as e:
 st.sidebar.caption(f"Loaded: `{selected_file}` ({len(data_eda):,} cleaned rows)")
 
 # Sidebar filters
-st.
+st.sidebar.header("Filters")
+all_categories = sorted(data_eda["main_category"].unique().tolist())
+selected_categories = st.sidebar.multiselect(
+    "Main Category",
+    options=all_categories,
+    default=all_categories,
+)
+
+min_price = int(data_eda["actual_price"].min())
+max_price = int(data_eda["actual_price"].max())
+price_range = st.sidebar.slider(
+    "Actual Price Range (INR)",
+    min_value=min_price,
+    max_value=max_price,
+    value=(min_price, max_price),
+)
+
+min_rating = st.sidebar.slider(
+    "Minimum Rating",
+    min_value=float(data_eda["rating"].min()),
+    max_value=float(data_eda["rating"].max()),
+    value=float(data_eda["rating"].min()),
+    step=0.1,
+)
+
+filtered_df = data_eda[
+    (data_eda["main_category"].isin(selected_categories))
+    & (data_eda["actual_price"].between(price_range[0], price_range[1]))
+    & (data_eda["rating"] >= min_rating)
+].copy()
+
+if filtered_df.empty:
+    st.warning("No products match the selected filters. Adjust the filter criteria in the sidebar.")
+    st.stop()
+
+# KPI row
+col1, col2, col3, col4 = st.columns(4)
+col1.metric("Total Products", f"{len(filtered_df):,}")
+col2.metric("Avg. Actual Price", f"INR {filtered_df['actual_price'].mean():,.2f}")
+col3.metric("Avg. Discounted Price", f"INR {filtered_df['discounted_price'].mean():,.2f}")
+col4.metric("Avg. Discount (%)", f"{filtered_df['discount_percentage'].mean():.1f}%")
+
+st.divider()
+
+# Row 1: Bar Chart + Pie Chart for Category Distribution
+category_counts = filtered_df["main_category"].value_counts().reset_index()
+category_counts.columns = ["Category", "Product_Count"]
+
+row1_col1, row1_col2 = st.columns(2)
+
+with row1_col1:
+    fig_dist = px.bar(
+        category_counts,
+        x="Category",
+        y="Product_Count",
+        title="Product Distribution by Main Category",
+        text="Product_Count",
+        labels={"Category": "Product Category", "Product_Count": "Number of Products"},
+    )
+    fig_dist.update_traces(textposition="auto")
+    fig_dist.update_layout(xaxis_tickangle=-45)
+    st.plotly_chart(fig_dist, use_container_width=True)
+
+with row1_col2:
+    fig_pie = px.pie(
+        category_counts,
+        names="Category",
+        values="Product_Count",
+        title="Category Share (%)",
+        hole=0.35,
+    )
+    fig_pie.update_traces(textposition="inside", textinfo="percent+label")
+    st.plotly_chart(fig_pie, use_container_width=True)
+
+# Row 2: Average Actual Price by Category + Discount Percentage Distribution
+count_col = "product_id" if "product_id" in filtered_df.columns else "main_category"
+price_summary = (
+    filtered_df.groupby("main_category")
+    .agg(
+        Product_Count=(count_col, "count"),
+        Average_Price=("actual_price", "mean"),
+    )
+    .sort_values(by="Average_Price", ascending=False)
+    .reset_index()
+)
+price_summary["
