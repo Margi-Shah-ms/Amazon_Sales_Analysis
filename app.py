@@ -232,4 +232,49 @@ price_summary = (
     .sort_values(by="Average_Price", ascending=False)
     .reset_index()
 )
-price_summary["
+price_summary["Average_Price"] = price_summary["Average_Price"].round(2)
+
+row2_col1, row2_col2 = st.columns(2)
+
+with row2_col1:
+    fig_price = px.bar(
+        price_summary,
+        x="main_category",
+        y="Average_Price",
+        title="Average Product Price by Category",
+        text="Average_Price",
+        labels={"main_category": "Product Category", "Average_Price": "Average Actual Price (INR)"},
+    )
+    fig_price.update_traces(textposition="auto")
+    fig_price.update_layout(xaxis_tickangle=-45)
+    st.plotly_chart(fig_price, use_container_width=True)
+
+with row2_col2:
+    fig_disc = px.histogram(
+        filtered_df,
+        x="discount_percentage",
+        nbins=20,
+        title="Discount Percentage Distribution",
+        labels={"discount_percentage": "Discount (%)", "count": "Number of Products"},
+    )
+    st.plotly_chart(fig_disc, use_container_width=True)
+
+# Row 3: Rating vs. Discounted Price Scatter
+fig_scatter = px.scatter(
+    filtered_df,
+    x="rating",
+    y="discounted_price",
+    color="main_category",
+    hover_data=["product_name", "actual_price", "discount_percentage"]
+    if "product_name" in filtered_df.columns
+    else ["actual_price", "discount_percentage"],
+    title="Customer Rating vs. Discounted Price",
+    labels={"rating": "Rating", "discounted_price": "Discounted Price (INR)"},
+)
+st.plotly_chart(fig_scatter, use_container_width=True)
+
+st.subheader("Category Price Summary")
+st.dataframe(price_summary, use_container_width=True, hide_index=True)
+
+st.subheader("Cleaned Dataset Preview")
+st.dataframe(filtered_df, use_container_width=True, hide_index=True)
