@@ -11,11 +11,34 @@ st.set_page_config(
 
 
 def read_excel_safely(file_path: str) -> pd.DataFrame:
-    """Reads .xls files whether they are legacy BIFF (.xls) or OOXML (.xlsx) under the hood."""
+    """Reads a spreadsheet file across Excel, CSV/TSV, and HTML formats safely."""
+    errors = []
+
+    for engine in ("openpyxl", "xlrd"):
+        try:
+            return pd.read_excel(file_path, engine=engine)
+        except Exception as exc:
+            errors.append(f"{engine}: {exc}")
+
+    for sep in ("\t", ","):
+        try:
+            df_text = pd.read_csv(file_path, sep=sep)
+            if df_text.shape[1] > 1:
+                return df_text
+        except Exception as exc:
+            errors.append(f"read_csv(sep={sep!r}): {exc}")
+
     try:
-        return pd.read_excel(file_path, engine="xlrd")
-    except Exception:
-        return pd.read_excel(file_path, engine="openpyxl")
+        tables = pd.read_html(file_path)
+        if tables:
+            return tables[0]
+    except Exception as exc:
+        errors.append(f"read_html: {exc}")
+
+    raise ValueError(
+        f"Could not parse '{file_path}'. The file may be corrupted or not a valid spreadsheet. "
+        f"Details: {' | '.join(errors)}"
+    )
 
 
 @st.cache_data
@@ -23,7 +46,6 @@ def load_and_clean_data(
     raw_xls_path: str = "amazon.xls",
     cleaned_xls_path: str = "amazon_cleaned.xls",
 ) -> pd.DataFrame:
-    # Load pre-cleaned file if it exists, otherwise load raw file
     if os.path.exists(cleaned_xls_path):
         df = read_excel_safely(cleaned_xls_path)
     elif os.path.exists(raw_xls_path):
@@ -88,7 +110,7 @@ def load_and_clean_data(
     if "product_id" in df.columns:
         df = df.drop_duplicates(subset=["product_id"], keep="first").copy()
 
-    # Feature engineering (if not already present in amazon_cleaned.xls)
+    # Feature engineering
     if "main_category" not in df.columns and "category" in df.columns:
         df["main_category"] = df["category"].astype(str).str.split("|").str[0].str.strip()
 
@@ -126,7 +148,7 @@ try:
         data_eda = load_and_clean_data(
             raw_xls_path="amazon.xls", cleaned_xls_path="__non_existent__"
         )
-except FileNotFoundError as e:
+except (FileNotFoundError, ValueError) as e:
     st.error(str(e))
     st.stop()
 
@@ -142,82 +164,4 @@ selected_categories = st.sidebar.multiselect(
 min_price = int(data_eda["actual_price"].min())
 max_price = int(data_eda["actual_price"].max())
 price_range = st.sidebar.slider(
-    "Actual Price Range (₹)",
-    min_value=min_price,
-    max_value=max_price,
-    value=(min_price, max_price),
-)
-
-min_rating = st.sidebar.slider(
-    "Minimum Rating",
-    min_value=float(data_eda["rating"].min()),
-    max_value=float(data_eda["rating"].max()),
-    value=float(data_eda["rating"].min()),
-    step=0.1,
-)
-
-filtered_df = data_eda[
-    (data_eda["main_category"].isin(selected_categories))
-    & (data_eda["actual_price"].between(price_range[0], price_range[1]))
-    & (data_eda["rating"] >= min_rating)
-].copy()
-
-if filtered_df.empty:
-    st.warning("No products match the selected filters. Adjust the filter criteria in the sidebar.")
-    st.stop()
-
-# KPI row
-col1, col2, col3, col4 = st.columns(4)
-col1.metric("Total Products", f"{len(filtered_df):,}")
-col2.metric("Avg. Actual Price", f"₹{filtered_df['actual_price'].mean():,.2f}")
-col3.metric("Avg. Discounted Price", f"₹{filtered_df['discounted_price'].mean():,.2f}")
-col4.metric("Avg. Discount (%)", f"{filtered_df['discount_percentage'].mean():.1f}%")
-
-st.divider()
-
-# Chart 1: Product Distribution by Main Category
-category_counts = filtered_df["main_category"].value_counts().reset_index()
-category_counts.columns = ["Category", "Product_Count"]
-
-fig_dist = px.bar(
-    category_counts,
-    x="Category",
-    y="Product_Count",
-    title="Product Distribution by Main Category",
-    text="Product_Count",
-    labels={"Category": "Product Category", "Product_Count": "Number of Products"},
-)
-fig_dist.update_traces(textposition="auto")
-fig_dist.update_layout(xaxis_tickangle=-45)
-st.plotly_chart(fig_dist, use_container_width=True)
-
-# Chart 2 & Summary Table: Average Actual Price by Category
-count_col = "product_id" if "product_id" in filtered_df.columns else "main_category"
-price_summary = (
-    filtered_df.groupby("main_category")
-    .agg(
-        Product_Count=(count_col, "count"),
-        Average_Price=("actual_price", "mean"),
-    )
-    .sort_values(by="Average_Price", ascending=False)
-    .reset_index()
-)
-price_summary["Average_Price"] = price_summary["Average_Price"].round(2)
-
-fig_price = px.bar(
-    price_summary,
-    x="main_category",
-    y="Average_Price",
-    title="Average Product Price by Category",
-    text="Average_Price",
-    labels={"main_category": "Product Category", "Average_Price": "Average Actual Price (₹)"},
-)
-fig_price.update_traces(textposition="auto")
-fig_price.update_layout(xaxis_tickangle=-45)
-st.plotly_chart(fig_price, use_container_width=True)
-
-st.subheader("Category Price Summary")
-st.dataframe(price_summary, use_container_width=True, hide_index=True)
-
-st.subheader("Cleaned Dataset Preview")
-st.dataframe(filtered_df, use_container_width=True, hide_index=True)
+    "Actual Price Range (
