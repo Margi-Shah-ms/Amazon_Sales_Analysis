@@ -4,49 +4,37 @@ import plotly.express as px
 import streamlit as st
 
 st.set_page_config(
-    page_title="Amazon Product EDA Dashboard",
+    page_title="Amazon Sales EDA Dashboard",
     page_icon="🛒",
     layout="wide",
 )
 
 
-def read_excel_safely(file_path: str) -> pd.DataFrame:
-    """Reads a spreadsheet file across Excel, CSV/TSV, and HTML formats safely."""
+def read_csv_safely(file_path: str) -> pd.DataFrame:
+    """Reads a CSV file safely across common encodings and delimiters."""
     errors = []
-
-    for engine in ("openpyxl", "xlrd"):
-        try:
-            return pd.read_excel(file_path, engine=engine)
-        except Exception as exc:
-            errors.append(f"{engine}: {exc}")
-
-    for sep in ("\t", ","):
-        try:
-            df_text = pd.read_csv(file_path, sep=sep)
-            if df_text.shape[1] > 1:
-                return df_text
-        except Exception as exc:
-            errors.append(f"read_csv(sep={sep!r}): {exc}")
-
-    try:
-        tables = pd.read_html(file_path)
-        if tables:
-            return tables[0]
-    except Exception as exc:
-        errors.append(f"read_html: {exc}")
+    for encoding in ("utf-8", "utf-8-sig", "latin-1", "cp1252"):
+        for sep in (",", "\t"):
+            try:
+                df = pd.read_csv(file_path, sep=sep, encoding=encoding)
+                if df.shape[1] > 1:
+                    return df
+            except Exception as exc:
+                errors.append(f"{encoding} (sep={sep!r}): {exc}")
 
     raise ValueError(
-        f"Could not parse '{file_path}'. The file may be corrupted or not a valid spreadsheet. "
-        f"Details: {' | '.join(errors)}"
+        f"Could not parse '{file_path}'. Please ensure it is a valid CSV file. "
+        f"Details: {' | '.join(errors[:4])}"
     )
 
 
 @st.cache_data
-def load_and_clean_data(file_path: str) -> pd.DataFrame:
+def load_and_clean_data(file_path: str) -> tuple[pd.DataFrame, int]:
     if not os.path.exists(file_path):
         raise FileNotFoundError(f"'{file_path}' was not found in the project directory.")
 
-    df = read_excel_safely(file_path)
+    df = read_csv_safely(file_path)
+    raw_row_count = len(df)
 
     # Drop rows with missing rating_count
     df = df.dropna(subset=["rating_count"]).copy()
@@ -57,6 +45,7 @@ def load_and_clean_data(file_path: str) -> pd.DataFrame:
         .astype(str)
         .str.strip()
         .str.replace("\u20b9", "", regex=False)
+        .str.replace("â‚¹", "", regex=False)
         .str.replace(",", "", regex=False)
     )
     df["discounted_price"] = (
@@ -69,6 +58,7 @@ def load_and_clean_data(file_path: str) -> pd.DataFrame:
         .astype(str)
         .str.strip()
         .str.replace("\u20b9", "", regex=False)
+        .str.replace("â‚¹", "", regex=False)
         .str.replace(",", "", regex=False)
     )
     df["actual_price"] = pd.to_numeric(df["actual_price"], errors="coerce")
@@ -116,35 +106,37 @@ def load_and_clean_data(file_path: str) -> pd.DataFrame:
     existing_drop_cols = [c for c in cols_to_drop if c in df.columns]
     df_eda = df.drop(columns=existing_drop_cols).reset_index(drop=True)
 
-    return df_eda
+    return df_eda, raw_row_count
 
 
-st.title("🛒 Amazon Product Exploratory Data Analysis")
+st.title("🛒 Amazon Sales Exploratory Data Analysis")
 st.markdown(
-    "Interactive exploration of product counts, pricing, discounts, and ratings across Amazon categories."
+    "Interactive exploration of sales listings, pricing, discounts, and ratings across Amazon categories."
 )
 
 # Sidebar data source selector
 st.sidebar.header("Data Source")
 source_choice = st.sidebar.radio(
-    "Select Excel File",
-    options=["amazon_cleaned.xls (Pre-cleaned)", "amazon.xls (Raw)"],
+    "Select CSV File",
+    options=["amazon_cleaned.csv (Pre-cleaned)", "amazon.csv (Raw)"],
     index=0,
 )
 
 selected_file = (
-    "amazon_cleaned.xls"
-    if source_choice.startswith("amazon_cleaned.xls")
-    else "amazon.xls"
+    "amazon_cleaned.csv"
+    if source_choice.startswith("amazon_cleaned.csv")
+    else "amazon.csv"
 )
 
 try:
-    data_eda = load_and_clean_data(selected_file)
+    data_eda, raw_rows = load_and_clean_data(selected_file)
 except (FileNotFoundError, ValueError) as e:
     st.error(str(e))
     st.stop()
 
-st.sidebar.caption(f"Loaded: `{selected_file}` ({len(data_eda):,} cleaned rows)")
+st.sidebar.caption(
+    f"Loaded: `{selected_file}` ({raw_rows:,} file rows -> {len(data_eda):,} cleaned rows)"
+)
 
 # Sidebar filters
 st.sidebar.header("Filters")
@@ -179,12 +171,12 @@ filtered_df = data_eda[
 ].copy()
 
 if filtered_df.empty:
-    st.warning("No products match the selected filters. Adjust the filter criteria in the sidebar.")
+    st.warning("No records match the selected filters. Adjust the filter criteria in the sidebar.")
     st.stop()
 
 # KPI row
 col1, col2, col3, col4 = st.columns(4)
-col1.metric("Total Products", f"{len(filtered_df):,}")
+col1.metric("Total Listings", f"{len(filtered_df):,}")
 col2.metric("Avg. Actual Price", f"INR {filtered_df['actual_price'].mean():,.2f}")
 col3.metric("Avg. Discounted Price", f"INR {filtered_df['discounted_price'].mean():,.2f}")
 col4.metric("Avg. Discount (%)", f"{filtered_df['discount_percentage'].mean():.1f}%")
@@ -193,7 +185,7 @@ st.divider()
 
 # Row 1: Bar Chart + Pie Chart for Category Distribution
 category_counts = filtered_df["main_category"].value_counts().reset_index()
-category_counts.columns = ["Category", "Product_Count"]
+category_counts.columns = ["Category", "Item_Count"]
 
 row1_col1, row1_col2 = st.columns(2)
 
@@ -201,10 +193,10 @@ with row1_col1:
     fig_dist = px.bar(
         category_counts,
         x="Category",
-        y="Product_Count",
-        title="Product Distribution by Main Category",
-        text="Product_Count",
-        labels={"Category": "Product Category", "Product_Count": "Number of Products"},
+        y="Item_Count",
+        title="Sales Distribution by Main Category",
+        text="Item_Count",
+        labels={"Category": "Category", "Item_Count": "Number of Listings"},
     )
     fig_dist.update_traces(textposition="auto")
     fig_dist.update_layout(xaxis_tickangle=-45)
@@ -214,7 +206,7 @@ with row1_col2:
     fig_pie = px.pie(
         category_counts,
         names="Category",
-        values="Product_Count",
+        values="Item_Count",
         title="Category Share (%)",
         hole=0.35,
     )
@@ -226,7 +218,7 @@ count_col = "product_id" if "product_id" in filtered_df.columns else "main_categ
 price_summary = (
     filtered_df.groupby("main_category")
     .agg(
-        Product_Count=(count_col, "count"),
+        Item_Count=(count_col, "count"),
         Average_Price=("actual_price", "mean"),
     )
     .sort_values(by="Average_Price", ascending=False)
@@ -241,9 +233,9 @@ with row2_col1:
         price_summary,
         x="main_category",
         y="Average_Price",
-        title="Average Product Price by Category",
+        title="Average Price by Category",
         text="Average_Price",
-        labels={"main_category": "Product Category", "Average_Price": "Average Actual Price (INR)"},
+        labels={"main_category": "Category", "Average_Price": "Average Actual Price (INR)"},
     )
     fig_price.update_traces(textposition="auto")
     fig_price.update_layout(xaxis_tickangle=-45)
@@ -255,7 +247,7 @@ with row2_col2:
         x="discount_percentage",
         nbins=20,
         title="Discount Percentage Distribution",
-        labels={"discount_percentage": "Discount (%)", "count": "Number of Products"},
+        labels={"discount_percentage": "Discount (%)", "count": "Number of Listings"},
     )
     st.plotly_chart(fig_disc, use_container_width=True)
 
@@ -276,5 +268,5 @@ st.plotly_chart(fig_scatter, use_container_width=True)
 st.subheader("Category Price Summary")
 st.dataframe(price_summary, use_container_width=True, hide_index=True)
 
-st.subheader("Cleaned Dataset Preview")
+st.subheader("Cleaned Sales Dataset Preview")
 st.dataframe(filtered_df, use_container_width=True, hide_index=True)
