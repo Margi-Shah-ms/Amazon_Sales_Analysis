@@ -1,3 +1,4 @@
+import os
 import pandas as pd
 import plotly.express as px
 import streamlit as st
@@ -9,9 +10,28 @@ st.set_page_config(
 )
 
 
+def read_excel_safely(file_path: str) -> pd.DataFrame:
+    """Reads .xls files whether they are legacy BIFF (.xls) or OOXML (.xlsx) under the hood."""
+    try:
+        return pd.read_excel(file_path, engine="xlrd")
+    except Exception:
+        return pd.read_excel(file_path, engine="openpyxl")
+
+
 @st.cache_data
-def load_and_clean_data(csv_path: str = "amazon.csv") -> pd.DataFrame:
-    df = pd.read_csv(csv_path)
+def load_and_clean_data(
+    raw_xls_path: str = "amazon.xls",
+    cleaned_xls_path: str = "amazon_cleaned.xls",
+) -> pd.DataFrame:
+    # Load pre-cleaned file if it exists, otherwise load raw file
+    if os.path.exists(cleaned_xls_path):
+        df = read_excel_safely(cleaned_xls_path)
+    elif os.path.exists(raw_xls_path):
+        df = read_excel_safely(raw_xls_path)
+    else:
+        raise FileNotFoundError(
+            f"Neither '{cleaned_xls_path}' nor '{raw_xls_path}' was found in the project directory."
+        )
 
     # Drop rows with missing rating_count
     df = df.dropna(subset=["rating_count"]).copy()
@@ -24,7 +44,9 @@ def load_and_clean_data(csv_path: str = "amazon.csv") -> pd.DataFrame:
         .str.replace("₹", "", regex=False)
         .str.replace(",", "", regex=False)
     )
-    df["discounted_price"] = pd.to_numeric(df["discounted_price"], errors="coerce").round().astype("Int64")
+    df["discounted_price"] = (
+        pd.to_numeric(df["discounted_price"], errors="coerce").round().astype("Int64")
+    )
 
     # Clean actual_price
     df["actual_price"] = (
@@ -55,17 +77,24 @@ def load_and_clean_data(csv_path: str = "amazon.csv") -> pd.DataFrame:
     df = df.dropna(subset=["rating"]).copy()
 
     # Clean rating_count
-    df["rating_count"] = df["rating_count"].astype(str).str.replace(",", "", regex=False).str.strip()
+    df["rating_count"] = (
+        df["rating_count"].astype(str).str.replace(",", "", regex=False).str.strip()
+    )
     df["rating_count"] = pd.to_numeric(df["rating_count"], errors="coerce")
     df = df.dropna(subset=["rating_count"]).copy()
     df["rating_count"] = df["rating_count"].round().astype(int)
 
     # Deduplicate by product_id
-    df = df.drop_duplicates(subset=["product_id"], keep="first").copy()
+    if "product_id" in df.columns:
+        df = df.drop_duplicates(subset=["product_id"], keep="first").copy()
 
-    # Feature engineering
-    df["main_category"] = df["category"].astype(str).str.split("|").str[0].str.strip()
-    df["discount_amount"] = df["actual_price"] - df["discounted_price"]
+    # Feature engineering (if not already present in amazon_cleaned.xls)
+    if "main_category" not in df.columns and "category" in df.columns:
+        df["main_category"] = df["category"].astype(str).str.split("|").str[0].str.strip()
+
+    if "discount_amount" not in df.columns:
+        df["discount_amount"] = df["actual_price"] - df["discounted_price"]
+
     df = df[df["discount_amount"] >= 0].copy()
 
     cols_to_drop = ["img_link", "product_link", "user_id", "user_name", "review_id"]
@@ -76,12 +105,29 @@ def load_and_clean_data(csv_path: str = "amazon.csv") -> pd.DataFrame:
 
 
 st.title("🛒 Amazon Product Exploratory Data Analysis")
-st.markdown("Interactive exploration of product counts, pricing, discounts, and ratings across Amazon categories.")
+st.markdown(
+    "Interactive exploration of product counts, pricing, discounts, and ratings across Amazon categories."
+)
+
+# Sidebar data source selector
+st.sidebar.header("Data Source")
+source_choice = st.sidebar.radio(
+    "Select Excel File",
+    options=["amazon_cleaned.xls (Pre-cleaned)", "amazon.xls (Raw)"],
+    index=0,
+)
 
 try:
-    data_eda = load_and_clean_data("amazon.csv")
-except FileNotFoundError:
-    st.error("`amazon.csv` was not found in the app directory. Please place `amazon.csv` next to `app.py`.")
+    if source_choice.startswith("amazon_cleaned.xls"):
+        data_eda = load_and_clean_data(
+            raw_xls_path="amazon.xls", cleaned_xls_path="amazon_cleaned.xls"
+        )
+    else:
+        data_eda = load_and_clean_data(
+            raw_xls_path="amazon.xls", cleaned_xls_path="__non_existent__"
+        )
+except FileNotFoundError as e:
+    st.error(str(e))
     st.stop()
 
 # Sidebar filters
@@ -130,11 +176,7 @@ col4.metric("Avg. Discount (%)", f"{filtered_df['discount_percentage'].mean():.1
 st.divider()
 
 # Chart 1: Product Distribution by Main Category
-category_counts = (
-    filtered_df["main_category"]
-    .value_counts()
-    .reset_index()
-)
+category_counts = filtered_df["main_category"].value_counts().reset_index()
 category_counts.columns = ["Category", "Product_Count"]
 
 fig_dist = px.bar(
@@ -150,10 +192,11 @@ fig_dist.update_layout(xaxis_tickangle=-45)
 st.plotly_chart(fig_dist, use_container_width=True)
 
 # Chart 2 & Summary Table: Average Actual Price by Category
+count_col = "product_id" if "product_id" in filtered_df.columns else "main_category"
 price_summary = (
     filtered_df.groupby("main_category")
     .agg(
-        Product_Count=("product_id", "count"),
+        Product_Count=(count_col, "count"),
         Average_Price=("actual_price", "mean"),
     )
     .sort_values(by="Average_Price", ascending=False)
