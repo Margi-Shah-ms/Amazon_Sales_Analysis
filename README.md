@@ -135,9 +135,7 @@ These findings help understand product distribution, pricing variations, discoun
 | ---------------- | ------------------------------ |
 | Python           | Programming and analysis       |
 | Pandas           | Data cleaning and manipulation |
-| NumPy            | Numerical operations           |
 | Plotly           | Interactive visualizations     |
-| Seaborn          | Statistical visualization      |
 | Streamlit        | Interactive dashboard          |
 | Jupyter Notebook | Exploratory Data Analysis      |
 
